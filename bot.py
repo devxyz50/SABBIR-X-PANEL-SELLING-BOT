@@ -9,7 +9,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 import requests
 from aiohttp import web
-from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup, KeyboardButton
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup, KeyboardButton, ReplyKeyboardRemove
 from telegram.ext import (
     ApplicationBuilder, CommandHandler, MessageHandler, CallbackQueryHandler,
     ContextTypes, filters
@@ -22,13 +22,13 @@ load_dotenv()
 BOT_TOKEN = os.getenv("BOT_TOKEN", "")
 ADMIN_IDS = [int(x.strip()) for x in os.getenv("ADMIN_IDS", "8752830051").split(",") if x.strip()]
 
-# Render URL auto-detect for Webhook & Payment Callback
+# Auto-detect Render URL for Webhook
 WEBHOOK_BASE_URL = (
-    os.getenv("WEBHOOK_BASE_URL") 
+    os.getenv("WEBHOOK_BASE_URL")
     or os.getenv("RENDER_EXTERNAL_URL", "")
 ).rstrip("/")
 
-# Panel Shop API (Hardcoded from your screenshot)
+# Panel Shop API (Hardcoded from your docs)
 PANEL_API_ENDPOINT = "https://modpanels.shop/reseller_api.php"
 PANEL_API_KEY = "00572d52f7f83f1801943c48e36e57cc"
 
@@ -45,11 +45,18 @@ BST = ZoneInfo("Asia/Dhaka")
 logging.basicConfig(format="%(asctime)s - %(name)s - %(levelname)s - %(message)s", level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-# States
-PHONE_STATE, CUSTOM_AMOUNT_STATE, DEVICE_ID_STATE = range(3)
-ADMIN_SEARCH_USER, ADMIN_ADD_BAL, ADMIN_DEDUCT_BAL, ADMIN_BROADCAST = range(10, 14)
-ADMIN_EDIT_PRICE, ADMIN_EDIT_R_PRICE = range(20, 22)
-ADMIN_SET_RESFEE, ADMIN_SET_CHANNEL, ADMIN_SET_DL, ADMIN_ADD_CAT, ADMIN_ADD_PROD = range(30, 35)
+# Conversation states
+CUSTOM_AMOUNT_STATE = 1
+DEVICE_ID_STATE = 2
+ADMIN_SEARCH_USER = 10
+ADMIN_ADD_BAL = 11
+ADMIN_DEDUCT_BAL = 12
+ADMIN_BROADCAST = 13
+ADMIN_EDIT_PRICE = 20
+ADMIN_EDIT_R_PRICE = 21
+ADMIN_SET_RESFEE = 30
+ADMIN_SET_CHANNEL = 31
+ADMIN_SET_DL = 32
 
 # ==================== DATABASE ====================
 def init_db():
@@ -141,7 +148,7 @@ def init_db():
     cats = [
         ("ANDROID NON ROOT", "📱"),
         ("ANDROID ROOT", "🔓"),
-        ("IPHONE IOS", "🍎"),
+        ("I PHONE IOS", "🍎"),
         ("PC DESKTOP", "💻")
     ]
     for name, icon in cats:
@@ -228,7 +235,7 @@ def get_user(user_id):
 def now_bst():
     return datetime.now(BST).strftime("%d-%b-%Y %I:%M %p BST")
 
-# ==================== PANEL API (Exact PHP cURL Logic) ====================
+# ==================== PANEL API & F9BAZAR ====================
 def panel_buy_key(pid, duration, device_id=""):
     try:
         payload = {
@@ -242,7 +249,7 @@ def panel_buy_key(pid, duration, device_id=""):
         res = r.json()
         if res and res.get("status") == "success":
             return True, res.get("msg", "KEY_GENERATED")
-        return False, res.get("msg", res.get("message", "Unknown Panel Error"))
+        return False, res.get("msg", res.get("message", "Panel Error"))
     except Exception as e:
         logger.error(f"Panel API Error: {e}")
         return False, f"Panel API Error: {e}"
@@ -254,7 +261,6 @@ def panel_check_balance():
     except Exception as e:
         return {"status": "error", "msg": str(e)}
 
-# ==================== F9BAZAR PAYMENT ====================
 def f9_create_payment(cus_name, cus_email, amount, local_txid, secret_token):
     headers = {"Content-Type": "application/json", "BRAND-KEY": F9_BRAND_KEY}
     if F9_API_KEY:
@@ -296,24 +302,33 @@ def f9_verify_payment(f9_txid):
     except Exception as e:
         return False, {}
 
-# ==================== KEYBOARDS ====================
-def main_menu_kb(user_id):
+# ==================== INLINE KEYBOARDS (FIXED!) ====================
+def main_menu_ikb(user_id):
     kb = [
-        [KeyboardButton("🛍 SHOP NOW")],
-        [KeyboardButton("👤 Profile"), KeyboardButton("💳 Add Balance")],
-        [KeyboardButton("🎁 Refer"), KeyboardButton("📦 My Order")],
-        [KeyboardButton("📥 Download File")],
-        [KeyboardButton("🎰 Lucky Spin"), KeyboardButton("👑 Reseller Menu")],
-        [KeyboardButton("📢 Main Channel")]
+        [InlineKeyboardButton("🛍 SHOP NOW", callback_data="shop_now")],
+        [
+            InlineKeyboardButton("👤 Profile", callback_data="profile_menu"),
+            InlineKeyboardButton("💳 Add Balance", callback_data="add_bal_menu")
+        ],
+        [
+            InlineKeyboardButton("🎁 Refer", callback_data="refer_menu"),
+            InlineKeyboardButton("📦 My Order", callback_data="my_orders_menu")
+        ],
+        [InlineKeyboardButton("📥 Download File", callback_data="download_menu")],
+        [
+            InlineKeyboardButton("🎰 Lucky Spin", callback_data="spin_menu"),
+            InlineKeyboardButton("👑 Reseller Menu", callback_data="reseller_menu")
+        ],
+        [InlineKeyboardButton("📢 Main Channel", callback_data="main_channel")]
     ]
     if user_id in ADMIN_IDS:
-        kb.append([KeyboardButton("🛠 ADMIN PANEL")])
-    return ReplyKeyboardMarkup(kb, resize_keyboard=True)
+        kb.append([InlineKeyboardButton("🛠 ADMIN PANEL", callback_data="adm_home")])
+    return InlineKeyboardMarkup(kb)
 
-def back_kb(cb_data="main_menu"):
+def back_ikb(cb_data="main_menu"):
     return InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Back", callback_data=cb_data)]])
 
-# ==================== HANDLERS ====================
+# ==================== START & VERIFY ====================
 async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     conn = sqlite3.connect(DB_FILE)
@@ -341,7 +356,7 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not u["phone"]:
         kb = ReplyKeyboardMarkup([[KeyboardButton("📱 Share Contact to Verify", request_contact=True)]], resize_keyboard=True)
         await update.message.reply_text(
-            "🔐 <b>Verification Required</b>\n\nPlease share your phone number to access store.",
+            "🔐 <b>Verification Required</b>\n\nPlease share your phone number using the button below to verify and open store menu.",
             reply_markup=kb, parse_mode="HTML"
         )
         return
@@ -369,7 +384,7 @@ async def contact_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await send_main_menu(update.message, user)
 
 async def send_main_menu(message, user):
-    name = user.first_name if hasattr(user, 'first_name') and user.first_name else user.full_name.split()[0]
+    name = user.first_name if hasattr(user, "first_name") and user.first_name else (user.full_name.split()[0] if user.full_name else "User")
     text = (
         f"🏪 <b>SABBIR X  𝗢𝗙𝗙𝗜𝗖𝗜𝗔𝗟 STORE</b> 🏪\n\n"
         f"👋 Hello, <b>{name}</b>!\n\n"
@@ -381,9 +396,11 @@ async def send_main_menu(message, user):
         f"— 🛡 24/7 admin support\n\n"
         f"Tap any button below to begin."
     )
-    await message.reply_text(text, reply_markup=main_menu_kb(user.id), parse_mode="HTML")
+    await message.reply_text(text, reply_markup=ReplyKeyboardRemove(), parse_mode="HTML")
+    await message.reply_text("👇 <b>MAIN MENU</b>", reply_markup=main_menu_ikb(user.id), parse_mode="HTML")
 
-async def shop_now_text_or_cb(target, is_edit=False):
+# ==================== SHOP & PRODUCTS ====================
+async def show_shop_now(target, is_edit=False):
     text = (
         "🛍 <b>𝐒𝐀𝐁𝐁𝐈𝐑 𝐗 𝐎𝐅𝐅𝐈𝐂𝐈𝐀𝐋 𝐒𝐓𝐎𝐑𝐄</b>\n\n\n"
         "├ 🔑 Premium Digital Keys\n"
@@ -402,9 +419,6 @@ async def shop_now_text_or_cb(target, is_edit=False):
         await target.edit_message_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode="HTML")
     else:
         await target.reply_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode="HTML")
-
-async def shop_now_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await shop_now_text_or_cb(update.message, False)
 
 async def cat_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
@@ -481,7 +495,7 @@ async def plan_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     row = c.fetchone()
     conn.close()
     if not row or row[4] != 1:
-        await query.edit_message_text("❌ Out of stock!", reply_markup=back_kb("shop_now"))
+        await query.edit_message_text("❌ Out of stock!", reply_markup=back_ikb("shop_now"))
         return
 
     price = row[3] if is_res else row[2]
@@ -490,7 +504,7 @@ async def plan_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     context.user_data["pending_plan"] = {
         "prod_id": prod_id, "pid": pid, "name": prod_name, "duration": duration,
-        "price": price, "dev_req": dev_req
+        "price": price, "dev_req": dev_req, "device_id": ""
     }
 
     text = (
@@ -499,7 +513,7 @@ async def plan_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"🎮 <b>{prod_name}</b>\n"
         f"⏱️ Duration: <b>{duration}</b>\n"
         f"💰 Price: <b>৳{price:.2f}</b>\n"
-        f"👑 Reseller Price: <b>{'Yes' if is_res else 'No'}</b>\n\n"
+        f"👑 Reseller: <b>{'Yes' if is_res else 'No'}</b>\n\n"
         f"💵 Your Balance: <b>৳{u['balance']:.2f}</b>\n\n"
         f"💰 <b>CHOOSE PAYMENT:</b>"
     )
@@ -516,7 +530,7 @@ async def pay_wallet_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
     u = get_user(query.from_user.id)
     data = context.user_data.get("pending_plan")
     if not data:
-        await query.edit_message_text("⚠️ Session expired.", reply_markup=back_kb("shop_now"))
+        await query.edit_message_text("⚠️ Session expired. Open Shop Now again.", reply_markup=back_ikb("shop_now"))
         return
 
     if u["balance"] < data["price"]:
@@ -531,6 +545,7 @@ async def pay_wallet_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
 
     if data["dev_req"] == 1 and not data.get("device_id"):
         context.user_data["awaiting_device"] = data
+        context.user_data["await_device_mode"] = "wallet"
         context.user_data["state"] = DEVICE_ID_STATE
         await query.edit_message_text("📱 Please send your <b>Android Device ID</b>:", parse_mode="HTML")
         return
@@ -559,8 +574,8 @@ async def deliver_order_wallet(target, context, u, data, device_id, is_edit=Fals
         conn.commit()
         conn.close()
         msg = f"❌ Panel Error: {key}\nBalance refunded."
-        if is_edit: await target.edit_message_text(msg, reply_markup=back_kb("shop_now"))
-        else: await target.reply_text(msg, reply_markup=back_kb("shop_now"))
+        if is_edit: await target.edit_message_text(msg, reply_markup=back_ikb("shop_now"))
+        else: await target.reply_text(msg, reply_markup=back_ikb("shop_now"))
         return
 
     conn = sqlite3.connect(DB_FILE)
@@ -591,9 +606,9 @@ async def deliver_order_wallet(target, context, u, data, device_id, is_edit=Fals
         f"Thank you for purchasing!"
     )
     if is_edit:
-        await target.edit_message_text(msg, reply_markup=back_kb("shop_now"), parse_mode="HTML")
+        await target.edit_message_text(msg, reply_markup=back_ikb("shop_now"), parse_mode="HTML")
     else:
-        await target.reply_text(msg, reply_markup=back_kb("shop_now"), parse_mode="HTML")
+        await target.reply_text(msg, reply_markup=back_ikb("shop_now"), parse_mode="HTML")
 
 async def pay_direct_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
@@ -601,7 +616,7 @@ async def pay_direct_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
     u = get_user(query.from_user.id)
     data = context.user_data.get("pending_plan")
     if not data:
-        await query.edit_message_text("⚠️ Session expired.", reply_markup=back_kb("shop_now"))
+        await query.edit_message_text("⚠️ Session expired.", reply_markup=back_ikb("shop_now"))
         return
 
     if data["dev_req"] == 1 and not data.get("device_id"):
@@ -629,8 +644,8 @@ async def create_direct_payment_msg(target, context, u, amount, purpose, purpose
     )
     if not ok:
         msg = f"❌ Payment Gateway Error: {pay_url}"
-        if is_edit: await target.edit_message_text(msg, reply_markup=back_kb("main_menu"))
-        else: await target.reply_text(msg, reply_markup=back_kb("main_menu"))
+        if is_edit: await target.edit_message_text(msg, reply_markup=back_ikb("main_menu"))
+        else: await target.reply_text(msg, reply_markup=back_ikb("main_menu"))
         return
 
     prod_title = purpose_data["name"] if purpose == "order" else f"Wallet Top-Up ৳{amount:.2f}"
@@ -662,9 +677,9 @@ async def create_direct_payment_msg(target, context, u, amount, purpose, purpose
     else:
         await target.reply_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode="HTML")
 
-# ==================== ADD BALANCE / MENUS ====================
-async def add_balance_entry(target, is_edit=False):
-    u = get_user(target.from_user.id if hasattr(target, "from_user") else target.chat.id)
+# ==================== ADD BALANCE (FIXED INLINE) ====================
+async def show_add_balance(target, user_id, is_edit=False):
+    u = get_user(user_id)
     text = (
         f"💰 <b>ADD BALANCE</b>\n\n"
         f"💵 Current Balance: <b>৳{u['balance']:.2f}</b>\n\n"
@@ -692,14 +707,15 @@ async def dep_amount_cb(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await query.answer()
     if query.data == "dep_custom":
         context.user_data["state"] = CUSTOM_AMOUNT_STATE
-        await query.edit_message_text("✏️ Please enter the amount in BDT (e.g., 150):", reply_markup=back_kb("add_bal_menu"))
+        await query.edit_message_text("✏️ Please enter the amount in BDT (e.g., 150):", reply_markup=back_ikb("add_bal_menu"))
         return
     amt = float(query.data.split("_")[1])
     u = get_user(query.from_user.id)
     await create_direct_payment_msg(query, context, u, amt, "deposit", {"amount": amt}, True)
 
-async def profile_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    u = get_user(update.effective_user.id)
+# ==================== PROFILE / ORDERS / REFER / SPIN / RESELLER ====================
+async def show_profile(target, user_id, is_edit=False):
+    u = get_user(user_id)
     conn = sqlite3.connect(DB_FILE)
     c = conn.cursor()
     c.execute("SELECT COUNT(*), COALESCE(SUM(amount),0) FROM orders WHERE user_id=?", (u["user_id"],))
@@ -732,7 +748,10 @@ async def profile_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         [InlineKeyboardButton("📜 Transaction History", callback_data="tx_history")],
         [InlineKeyboardButton("🔙 Back", callback_data="main_menu")]
     ]
-    await update.message.reply_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode="HTML")
+    if is_edit:
+        await target.edit_message_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode="HTML")
+    else:
+        await target.reply_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode="HTML")
 
 async def tx_history_cb(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
@@ -748,12 +767,12 @@ async def tx_history_cb(update: Update, context: ContextTypes.DEFAULT_TYPE):
     for t, amt, det, dt in rows:
         sign = "+" if amt >= 0 else ""
         text += f"• <b>{t}</b>: {sign}৳{amt:.2f}\n  └ {det}\n  └ {dt}\n\n"
-    await query.edit_message_text(text, reply_markup=back_kb("main_menu"), parse_mode="HTML")
+    await query.edit_message_text(text, reply_markup=back_ikb("profile_menu"), parse_mode="HTML")
 
-async def my_orders_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+async def show_my_orders(target, user_id, is_edit=False):
     conn = sqlite3.connect(DB_FILE)
     c = conn.cursor()
-    c.execute("SELECT id, product_name, duration, amount, payment_method, license_key, created_at FROM orders WHERE user_id=? ORDER BY id DESC LIMIT 10", (update.effective_user.id,))
+    c.execute("SELECT id, product_name, duration, amount, payment_method, license_key, created_at FROM orders WHERE user_id=? ORDER BY id DESC LIMIT 10", (user_id,))
     rows = c.fetchall()
     conn.close()
     text = f"📦 <b>MY ORDERS</b>\n\n✅ <b>COMPLETED ORDERS ({len(rows)})</b>\n━━━━━━━━━━━━━━━━━━\n\n"
@@ -770,10 +789,13 @@ async def my_orders_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"🔑 <b>LICENSE KEY:</b>\n<code>{key}</code>\n\n"
         )
     text += "━━━━━━━━━━━━━━━━━━\n✨ Keep your keys safe!\n💎 Thank you for choosing us!"
-    await update.message.reply_text(text, reply_markup=back_kb("main_menu"), parse_mode="HTML")
+    if is_edit:
+        await target.edit_message_text(text, reply_markup=back_ikb("main_menu"), parse_mode="HTML")
+    else:
+        await target.reply_text(text, reply_markup=back_ikb("main_menu"), parse_mode="HTML")
 
-async def refer_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    u = get_user(update.effective_user.id)
+async def show_refer(target, user_id, is_edit=False):
+    u = get_user(user_id)
     conn = sqlite3.connect(DB_FILE)
     c = conn.cursor()
     c.execute("SELECT COUNT(*) FROM users WHERE referrer_id=?", (u["user_id"],))
@@ -806,7 +828,10 @@ async def refer_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         [InlineKeyboardButton("👥 My Referral List", callback_data="ref_list")],
         [InlineKeyboardButton("🔙 Back", callback_data="main_menu")]
     ]
-    await update.message.reply_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode="HTML")
+    if is_edit:
+        await target.edit_message_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode="HTML")
+    else:
+        await target.reply_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode="HTML")
 
 async def ref_list_cb(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
@@ -821,22 +846,33 @@ async def ref_list_cb(update: Update, context: ContextTypes.DEFAULT_TYPE):
         text += "No referrals yet."
     for uid, name, dt in rows:
         text += f"• {name} (<code>{uid}</code>) - {dt}\n"
-    await query.edit_message_text(text, reply_markup=back_kb("main_menu"), parse_mode="HTML")
+    await query.edit_message_text(text, reply_markup=back_ikb("refer_menu"), parse_mode="HTML")
 
-async def download_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+async def show_download(target, is_edit=False):
     link = get_setting("download_link", "https://t.me/SabbirXOfficial")
-    kb = InlineKeyboardMarkup([
+    text = "📥 <b>DOWNLOAD FILE</b>\n\nTap the button below to download directly:"
+    kb = [
         [InlineKeyboardButton("📥 Download Now", url=link)],
         [InlineKeyboardButton("🔙 Back", callback_data="main_menu")]
-    ])
-    await update.message.reply_text("📥 <b>DOWNLOAD FILES</b>\n\nTap the button below:", reply_markup=kb, parse_mode="HTML")
+    ]
+    if is_edit:
+        await target.edit_message_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode="HTML")
+    else:
+        await target.reply_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode="HTML")
 
-async def main_channel_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+async def show_main_channel(target, is_edit=False):
     link = get_setting("main_channel", "https://t.me/SabbirXOfficial")
-    kb = InlineKeyboardMarkup([[InlineKeyboardButton("📢 Join Main Channel", url=link)]])
-    await update.message.reply_text("📢 <b>OUR OFFICIAL MAIN CHANNEL</b>", reply_markup=kb, parse_mode="HTML")
+    text = "📢 <b>OUR OFFICIAL MAIN CHANNEL</b>\n\nJoin for updates, free keys & support:"
+    kb = [
+        [InlineKeyboardButton("📢 Join Main Channel", url=link)],
+        [InlineKeyboardButton("🔙 Back", callback_data="main_menu")]
+    ]
+    if is_edit:
+        await target.edit_message_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode="HTML")
+    else:
+        await target.reply_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode="HTML")
 
-async def spin_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+async def show_spin(target, is_edit=False):
     text = (
         "🎰 <b>LUCKY SPIN</b>\n"
         "━━━━━━━━━━━━━━━━━━\n\n"
@@ -852,7 +888,10 @@ async def spin_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         [InlineKeyboardButton("🎰 SPIN NOW", callback_data="do_spin")],
         [InlineKeyboardButton("🔙 Back", callback_data="main_menu")]
     ]
-    await update.message.reply_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode="HTML")
+    if is_edit:
+        await target.edit_message_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode="HTML")
+    else:
+        await target.reply_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode="HTML")
 
 async def do_spin_cb(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
@@ -860,7 +899,7 @@ async def do_spin_cb(update: Update, context: ContextTypes.DEFAULT_TYPE):
     u = get_user(query.from_user.id)
     today = datetime.now(BST).strftime("%Y-%m-%d")
     if u["last_spin"] == today:
-        await query.edit_message_text("⏰ You already used your free spin today!\nCome back tomorrow.", reply_markup=back_kb("main_menu"))
+        await query.edit_message_text("⏰ You already used your free spin today!\nCome back tomorrow.", reply_markup=back_ikb("spin_menu"))
         return
 
     msg = await query.edit_message_text("⚡ Spinning... 🎰", parse_mode="HTML")
@@ -895,10 +934,10 @@ async def do_spin_cb(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"━━━━━━━━━━━━━━━━━━\n"
         f"🕐 Next spin available: Tomorrow"
     )
-    await msg.edit_text(res_text, reply_markup=back_kb("main_menu"), parse_mode="HTML")
+    await msg.edit_text(res_text, reply_markup=back_ikb("main_menu"), parse_mode="HTML")
 
-async def reseller_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    u = get_user(update.effective_user.id)
+async def show_reseller(target, user_id, is_edit=False):
+    u = get_user(user_id)
     fee = float(get_setting("reseller_fee", "200"))
     if u["is_reseller"]:
         text = "👑 <b>RESELLER MENU</b>\n━━━━━━━━━━━━━━━━━━\n\n✅ <b>Status: ACTIVE RESELLER</b>\n\nYou get discounted Reseller Prices automatically!"
@@ -914,7 +953,10 @@ async def reseller_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             [InlineKeyboardButton(f"👑 Buy Reseller (৳{fee:.2f})", callback_data="buy_reseller")],
             [InlineKeyboardButton("🔙 Back", callback_data="main_menu")]
         ]
-    await update.message.reply_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode="HTML")
+    if is_edit:
+        await target.edit_message_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode="HTML")
+    else:
+        await target.reply_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode="HTML")
 
 async def buy_reseller_cb(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
@@ -922,7 +964,7 @@ async def buy_reseller_cb(update: Update, context: ContextTypes.DEFAULT_TYPE):
     u = get_user(query.from_user.id)
     fee = float(get_setting("reseller_fee", "200"))
     if u["balance"] < fee:
-        await query.edit_message_text(f"❌ Insufficient balance! Need ৳{fee:.2f}.", reply_markup=back_kb("main_menu"))
+        await query.edit_message_text(f"❌ Insufficient balance! Need ৳{fee:.2f}.", reply_markup=back_ikb("reseller_menu"))
         return
     conn = sqlite3.connect(DB_FILE)
     c = conn.cursor()
@@ -931,9 +973,69 @@ async def buy_reseller_cb(update: Update, context: ContextTypes.DEFAULT_TYPE):
               (u["user_id"], -fee, now_bst()))
     conn.commit()
     conn.close()
-    await query.edit_message_text("🎉 <b>You are now an Official Reseller!</b>", reply_markup=back_kb("main_menu"), parse_mode="HTML")
+    await query.edit_message_text("🎉 <b>You are now an Official Reseller!</b>\nAll prices are now discounted!", reply_markup=back_ikb("main_menu"), parse_mode="HTML")
 
-# ==================== ROUTER ====================
+# ==================== CALLBACK ROUTER ====================
+async def cb_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    data = query.data
+
+    if data == "main_menu":
+        await query.answer()
+        await query.message.delete()
+        await send_main_menu(query.message, query.from_user)
+    elif data == "shop_now":
+        await query.answer()
+        await show_shop_now(query, True)
+    elif data.startswith("cat_"):
+        await cat_callback(update, context)
+    elif data.startswith("prod_"):
+        await prod_callback(update, context)
+    elif data.startswith("plan_"):
+        await plan_callback(update, context)
+    elif data == "paywal_now":
+        await pay_wallet_callback(update, context)
+    elif data == "paydir_now":
+        await pay_direct_callback(update, context)
+    elif data == "add_bal_menu":
+        await query.answer()
+        context.user_data["state"] = None
+        await show_add_balance(query, query.from_user.id, True)
+    elif data.startswith("dep_"):
+        await dep_amount_cb(update, context)
+    elif data == "profile_menu":
+        await query.answer()
+        await show_profile(query, query.from_user.id, True)
+    elif data == "tx_history":
+        await tx_history_cb(update, context)
+    elif data == "my_orders_menu":
+        await query.answer()
+        await show_my_orders(query, query.from_user.id, True)
+    elif data == "refer_menu":
+        await query.answer()
+        await show_refer(query, query.from_user.id, True)
+    elif data == "ref_list":
+        await ref_list_cb(update, context)
+    elif data == "download_menu":
+        await query.answer()
+        await show_download(query, True)
+    elif data == "main_channel":
+        await query.answer()
+        await show_main_channel(query, True)
+    elif data == "spin_menu":
+        await query.answer()
+        await show_spin(query, True)
+    elif data == "do_spin":
+        await do_spin_cb(update, context)
+    elif data == "reseller_menu":
+        await query.answer()
+        await show_reseller(query, query.from_user.id, True)
+    elif data == "buy_reseller":
+        await buy_reseller_cb(update, context)
+    elif data.startswith("adm_"):
+        await admin_callback(update, context)
+
+# ==================== TEXT ROUTER (ONLY STATES/CUSTOM INPUT) ====================
 async def text_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = update.message.text
     state = context.user_data.get("state")
@@ -970,64 +1072,12 @@ async def text_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await admin_text_input(update, context, state)
         return
 
-    if text == "🛍 SHOP NOW":
-        await shop_now_handler(update, context)
-    elif text == "💳 Add Balance":
-        await add_balance_entry(update, False)
-    elif text == "👤 Profile":
-        await profile_handler(update, context)
-    elif text == "📦 My Order":
-        await my_orders_handler(update, context)
-    elif text == "🎁 Refer":
-        await refer_handler(update, context)
-    elif text == "📥 Download File":
-        await download_handler(update, context)
-    elif text == "🎰 Lucky Spin":
-        await spin_handler(update, context)
-    elif text == "👑 Reseller Menu":
-        await reseller_handler(update, context)
-    elif text == "📢 Main Channel":
-        await main_channel_handler(update, context)
-    elif text == "🛠 ADMIN PANEL" and update.effective_user.id in ADMIN_IDS:
-        await admin_panel(update, context)
+    # Fallback if user sends any text (e.g. old keyboard) -> show inline menu
+    u = get_user(update.effective_user.id)
+    if not u or not u["phone"]:
+        await start_cmd(update, context)
     else:
         await send_main_menu(update.message, update.effective_user)
-
-async def cb_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    query = update.callback_query
-    data = query.data
-    if data == "main_menu":
-        await query.answer()
-        await query.message.delete()
-        await send_main_menu(query.message, query.from_user)
-    elif data == "shop_now":
-        await query.answer()
-        await shop_now_text_or_cb(query, True)
-    elif data.startswith("cat_"):
-        await cat_callback(update, context)
-    elif data.startswith("prod_"):
-        await prod_callback(update, context)
-    elif data.startswith("plan_"):
-        await plan_callback(update, context)
-    elif data == "paywal_now":
-        await pay_wallet_callback(update, context)
-    elif data == "paydir_now":
-        await pay_direct_callback(update, context)
-    elif data == "add_bal_menu":
-        await query.answer()
-        await add_balance_entry(query, True)
-    elif data.startswith("dep_"):
-        await dep_amount_cb(update, context)
-    elif data == "tx_history":
-        await tx_history_cb(update, context)
-    elif data == "ref_list":
-        await ref_list_cb(update, context)
-    elif data == "do_spin":
-        await do_spin_cb(update, context)
-    elif data == "buy_reseller":
-        await buy_reseller_cb(update, context)
-    elif data.startswith("adm_"):
-        await admin_callback(update, context)
 
 # ==================== ADMIN PANEL ====================
 async def admin_panel(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1040,13 +1090,17 @@ async def admin_panel(update: Update, context: ContextTypes.DEFAULT_TYPE):
     c.execute("SELECT COUNT(*), COALESCE(SUM(amount),0) FROM orders")
     o_cnt, tot_sales = c.fetchone()
     conn.close()
+    pbal = await asyncio.get_event_loop().run_in_executor(None, panel_check_balance)
+    pbal_txt = f"৳{pbal.get('balance', 'N/A')}" if pbal.get("status") in ["success", True] else str(pbal.get("msg", "Error"))[:25]
+
     text = (
         f"🛠 <b>ADMIN CONTROL PANEL</b>\n"
         f"━━━━━━━━━━━━━━━━━━\n\n"
         f"👥 Total Users: <b>{u_cnt}</b>\n"
-        f"💰 Total Balance: <b>৳{tot_bal:.2f}</b>\n"
+        f"💰 Total User Balance: <b>৳{tot_bal:.2f}</b>\n"
         f"📦 Total Orders: <b>{o_cnt}</b>\n"
-        f"💵 Total Sales: <b>৳{tot_sales:.2f}</b>\n\n"
+        f"💵 Total Sales: <b>৳{tot_sales:.2f}</b>\n"
+        f"🔑 Panel Balance: <b>{pbal_txt}</b>\n\n"
         f"Select an option:"
     )
     kb = [
@@ -1054,7 +1108,7 @@ async def admin_panel(update: Update, context: ContextTypes.DEFAULT_TYPE):
         [InlineKeyboardButton("💰 Reseller Fee", callback_data="adm_set_resfee"), InlineKeyboardButton("📢 Main Channel", callback_data="adm_set_channel")],
         [InlineKeyboardButton("📥 Download Link", callback_data="adm_set_dl"), InlineKeyboardButton("📣 Broadcast", callback_data="adm_broadcast")],
         [InlineKeyboardButton("💾 Backup DB Now", callback_data="adm_backup")],
-        [InlineKeyboardButton("🔙 Back", callback_data="main_menu")]
+        [InlineKeyboardButton("🔙 Main Menu", callback_data="main_menu")]
     ]
     if update.message:
         await update.message.reply_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode="HTML")
@@ -1075,13 +1129,13 @@ async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         c.execute("SELECT user_id, full_name, balance, is_reseller, is_banned FROM users ORDER BY user_id DESC LIMIT 20 OFFSET ?", (page*20,))
         rows = c.fetchall()
         conn.close()
-        kb = [[InlineKeyboardButton(f"{'🚫' if ban else ('👑' if res else '👤')} {name[:14]} | ৳{bal:.1f}", callback_data=f"adm_u_{uid}")] for uid, name, bal, res, ban in rows]
+        kb = [[InlineKeyboardButton(f"{'🚫' if ban else ('👑' if res else '👤')} {name[:14]} | ৳{bal:.1f} | {uid}", callback_data=f"adm_u_{uid}")] for uid, name, bal, res, ban in rows]
         kb.append([InlineKeyboardButton("🔍 Search User", callback_data="adm_search_user")])
         kb.append([InlineKeyboardButton("🔙 Admin Menu", callback_data="adm_home")])
-        await query.edit_message_text("👥 <b>USER MANAGEMENT</b>", reply_markup=InlineKeyboardMarkup(kb), parse_mode="HTML")
+        await query.edit_message_text("👥 <b>USER MANAGEMENT</b>\nSelect user or search:", reply_markup=InlineKeyboardMarkup(kb), parse_mode="HTML")
     elif data == "adm_search_user":
         context.user_data["state"] = ADMIN_SEARCH_USER
-        await query.edit_message_text("🔍 Send User ID or Username to search:", reply_markup=back_kb("adm_users_0"))
+        await query.edit_message_text("🔍 Send User ID or Username to search:", reply_markup=back_ikb("adm_users_0"))
     elif data.startswith("adm_u_"):
         uid = int(data.split("_")[2])
         u = get_user(uid)
@@ -1107,12 +1161,12 @@ async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         uid = int(data.split("_")[2])
         context.user_data["adm_target"] = uid
         context.user_data["state"] = ADMIN_ADD_BAL
-        await query.edit_message_text(f"➕ Send amount to ADD for user {uid}:", reply_markup=back_kb(f"adm_u_{uid}"))
+        await query.edit_message_text(f"➕ Send amount to ADD for user <code>{uid}</code>:", reply_markup=back_ikb(f"adm_u_{uid}"), parse_mode="HTML")
     elif data.startswith("adm_dedb_"):
         uid = int(data.split("_")[2])
         context.user_data["adm_target"] = uid
         context.user_data["state"] = ADMIN_DEDUCT_BAL
-        await query.edit_message_text(f"➖ Send amount to DEDUCT from user {uid}:", reply_markup=back_kb(f"adm_u_{uid}"))
+        await query.edit_message_text(f"➖ Send amount to DEDUCT from user <code>{uid}</code>:", reply_markup=back_ikb(f"adm_u_{uid}"), parse_mode="HTML")
     elif data.startswith("adm_ban_"):
         uid = int(data.split("_")[2])
         conn = sqlite3.connect(DB_FILE)
@@ -1120,7 +1174,7 @@ async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         c.execute("UPDATE users SET is_banned = 1 - is_banned WHERE user_id=?", (uid,))
         conn.commit()
         conn.close()
-        await query.edit_message_text("✅ Ban status toggled.", reply_markup=back_kb(f"adm_u_{uid}"))
+        await query.edit_message_text("✅ Ban status toggled.", reply_markup=back_ikb(f"adm_u_{uid}"))
     elif data.startswith("adm_res_"):
         uid = int(data.split("_")[2])
         conn = sqlite3.connect(DB_FILE)
@@ -1128,14 +1182,14 @@ async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         c.execute("UPDATE users SET is_reseller = 1 - is_reseller WHERE user_id=?", (uid,))
         conn.commit()
         conn.close()
-        await query.edit_message_text("✅ Reseller status toggled.", reply_markup=back_kb(f"adm_u_{uid}"))
+        await query.edit_message_text("✅ Reseller status toggled.", reply_markup=back_ikb(f"adm_u_{uid}"))
     elif data.startswith("adm_prods_"):
         conn = sqlite3.connect(DB_FILE)
         c = conn.cursor()
         c.execute("SELECT id, pid, name FROM products ORDER BY id LIMIT 30")
         rows = c.fetchall()
         conn.close()
-        kb = [[InlineKeyboardButton(f"{pid} | {name[:20]}", callback_data=f"adm_p_{id}")] for id, pid, name in rows]
+        kb = [[InlineKeyboardButton(f"{pid} | {name[:22]}", callback_data=f"adm_p_{id}")] for id, pid, name in rows]
         kb.append([InlineKeyboardButton("🔙 Admin Menu", callback_data="adm_home")])
         await query.edit_message_text("📦 <b>PRODUCT MANAGEMENT</b>", reply_markup=InlineKeyboardMarkup(kb), parse_mode="HTML")
     elif data.startswith("adm_p_"):
@@ -1161,9 +1215,9 @@ async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             [InlineKeyboardButton("💰 Edit Regular Price", callback_data=f"adm_edreg_{plid}")],
             [InlineKeyboardButton("👑 Edit Reseller Price", callback_data=f"adm_edres_{plid}")],
             [InlineKeyboardButton("📦 Toggle Stock", callback_data=f"adm_togst_{plid}")],
-            [InlineKeyboardButton("🔙 Back", callback_data="adm_prods_1")]
+            [InlineKeyboardButton("🔙 Back", callback_data=f"adm_p_{pl[0]}")]
         ]
-        await query.edit_message_text(f"⚙️ {pl[1]}\nRegular: ৳{pl[2]}\nReseller: ৳{pl[3]}", reply_markup=InlineKeyboardMarkup(kb), parse_mode="HTML")
+        await query.edit_message_text(f"⚙️ <b>{pl[1]}</b>\nRegular: ৳{pl[2]}\nReseller: ৳{pl[3]}", reply_markup=InlineKeyboardMarkup(kb), parse_mode="HTML")
     elif data.startswith("adm_edreg_"):
         plid = int(data.split("_")[2])
         context.user_data["adm_plan_id"] = plid
@@ -1181,7 +1235,7 @@ async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         c.execute("UPDATE plans SET stock = 1 - stock WHERE id=?", (plid,))
         conn.commit()
         conn.close()
-        await query.edit_message_text("✅ Stock status toggled!", reply_markup=back_kb(f"adm_pl_{plid}"))
+        await query.edit_message_text("✅ Stock status toggled!", reply_markup=back_ikb(f"adm_pl_{plid}"))
     elif data == "adm_set_resfee":
         context.user_data["state"] = ADMIN_SET_RESFEE
         await query.edit_message_text("💰 Send new Reseller Fee in BDT:")
@@ -1196,7 +1250,7 @@ async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await query.edit_message_text("📣 Send message to broadcast:")
     elif data == "adm_backup":
         await send_db_backup(context.bot)
-        await query.edit_message_text("✅ Database Backup Sent!", reply_markup=back_kb("adm_home"))
+        await query.edit_message_text("✅ Database Backup Sent!", reply_markup=back_ikb("adm_home"))
 
 async def admin_text_input(update: Update, context: ContextTypes.DEFAULT_TYPE, state: int):
     text = update.message.text.strip()
@@ -1293,7 +1347,7 @@ async def backup_scheduler(app):
             logger.error(f"Scheduler error: {e}")
             await asyncio.sleep(60)
 
-# ==================== WEB SERVER + TELEGRAM WEBHOOK + F9BAZAR ====================
+# ==================== WEB SERVER + F9BAZAR CALLBACK ====================
 SUCCESS_HTML = """<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -1519,11 +1573,7 @@ async def run_web_server(ptb_app):
     await site.start()
     logger.info(f"Web server running on port {port}")
 
-    # Auto-Set Telegram Webhook on Render URL
     base_url = WEBHOOK_BASE_URL
-    if not base_url:
-        # fallback detect from Render env
-        base_url = os.getenv("RENDER_EXTERNAL_URL", "").rstrip("/")
     if base_url:
         webhook_url = f"{base_url}/webhook"
         try:
@@ -1531,10 +1581,7 @@ async def run_web_server(ptb_app):
             logger.info(f"Telegram Webhook auto-set to: {webhook_url}")
         except Exception as e:
             logger.error(f"Failed to set webhook: {e}")
-    else:
-        logger.warning("WEBHOOK_BASE_URL / RENDER_EXTERNAL_URL not found! Webhook not set.")
 
-# ==================== MAIN ====================
 async def main():
     init_db()
     app = ApplicationBuilder().token(BOT_TOKEN).build()
@@ -1547,7 +1594,6 @@ async def main():
 
     await app.initialize()
     await app.start()
-
     await run_web_server(app)
     asyncio.create_task(backup_scheduler(app))
 
