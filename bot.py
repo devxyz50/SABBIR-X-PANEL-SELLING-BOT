@@ -17,21 +17,16 @@ logging.basicConfig(
 )
 
 async def maintenance_reply(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    # এডমিনরা স্বাভাবিকভাবে ব্যবহার করতে পারবেন
     if update.effective_user and update.effective_user.id in ADMIN_IDS:
         return
-
     if update.message:
         await update.message.reply_text(MAINTENANCE_TEXT)
 
 def main():
     app = ApplicationBuilder().token(BOT_TOKEN).build()
-
-    # যেকোনো মেসেজ বা কমান্ডে মেইনটেন্যান্স রিপ্লাই দেবে
     app.add_handler(MessageHandler(filters.ALL, maintenance_reply))
-
     print("Maintenance bot is running...")
-    app.run_polling()
+    app.run_polling()   # ✅ সরাসরি কল করুন, asyncio.run() এর ভিতরে নয়
 
 if __name__ == "__main__":
     main()
