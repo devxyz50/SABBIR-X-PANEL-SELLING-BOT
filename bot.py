@@ -22,7 +22,6 @@ load_dotenv()
 BOT_TOKEN = os.getenv("BOT_TOKEN", "")
 ADMIN_IDS = [int(x.strip()) for x in os.getenv("ADMIN_IDS", "8752830051").split(",") if x.strip()]
 
-# Auto-detect Render URL for Webhook
 WEBHOOK_BASE_URL = (
     os.getenv("WEBHOOK_BASE_URL")
     or os.getenv("RENDER_EXTERNAL_URL", "")
@@ -302,7 +301,21 @@ def f9_verify_payment(f9_txid):
     except Exception as e:
         return False, {}
 
-# ==================== INLINE KEYBOARDS (FIXED!) ====================
+# ==================== MAIN MENU DESIGN (SINGLE MESSAGE + EXACT LAYOUT) ====================
+def get_main_menu_text(first_name: str) -> str:
+    display_name = (first_name or "SABBIR").upper()
+    return (
+        f"🏪 <b>SABBIR X  𝗢𝗙𝗙𝗜𝗖𝗜𝗔𝗟 STORE</b> 🏪\n\n"
+        f"👋 Hello, <b>{display_name}</b> !\n\n"
+        f"🔑 Premium digital keys, instant delivery.\n\n"
+        f"— 🛍 Wide product catalog\n"
+        f"— ⚡ Instant key delivery\n"
+        f"— 💳 Multiple payment gateways\n"
+        f"— 🎁 Referrals & spin-to-win\n"
+        f"— 🛡 24/7 admin support\n\n"
+        f"Tap any button below to begin."
+    )
+
 def main_menu_ikb(user_id):
     kb = [
         [InlineKeyboardButton("🛍 SHOP NOW", callback_data="shop_now")],
@@ -381,28 +394,24 @@ async def contact_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await context.bot.send_message(u["referrer_id"], "🎉 New friend joined using your referral link!")
         except:
             pass
+
+    # Remove bottom ReplyKeyboard cleanly with zero-width space
+    await update.message.reply_text("\u200b", reply_markup=ReplyKeyboardRemove())
     await send_main_menu(update.message, user)
 
 async def send_main_menu(message, user):
-    name = user.first_name if hasattr(user, "first_name") and user.first_name else (user.full_name.split()[0] if user.full_name else "User")
-    text = (
-        f"🏪 <b>SABBIR X  𝗢𝗙𝗙𝗜𝗖𝗜𝗔𝗟 STORE</b> 🏪\n\n"
-        f"👋 Hello, <b>{name}</b>!\n\n"
-        f"🔑 Premium digital keys, instant delivery.\n\n"
-        f"— 🛍 Wide product catalog\n"
-        f"— ⚡ Instant key delivery\n"
-        f"— 💳 Multiple payment gateways\n"
-        f"— 🎁 Referrals & spin-to-win\n"
-        f"— 🛡 24/7 admin support\n\n"
-        f"Tap any button below to begin."
+    first_name = getattr(user, "first_name", None) or (user.full_name.split()[0] if getattr(user, "full_name", None) else "SABBIR")
+    text = get_main_menu_text(first_name)
+    await message.reply_text(
+        text,
+        reply_markup=main_menu_ikb(user.id),
+        parse_mode="HTML"
     )
-    await message.reply_text(text, reply_markup=ReplyKeyboardRemove(), parse_mode="HTML")
-    await message.reply_text("👇 <b>MAIN MENU</b>", reply_markup=main_menu_ikb(user.id), parse_mode="HTML")
 
 # ==================== SHOP & PRODUCTS ====================
 async def show_shop_now(target, is_edit=False):
     text = (
-        "🛍 <b>𝐒𝐀𝐁𝐁𝐈𝐑 𝐗 𝐎𝐅𝐅𝐈𝐂𝐈𝐀𝐋 𝐒𝐓𝐎𝐑𝐄</b>\n\n\n"
+        "🛍 <b>𝐒𝐀𝐁𝐁𝐈𝐑 𝐗 𝐎𝐅𝐅𝐈𝐂𝐈𝐀𝐋 𝐒𝐓𝐎𝐑𝐄</b>\n\n"
         "├ 🔑 Premium Digital Keys\n"
         "├ ⚡ Fast & Instant Delivery\n\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n"
@@ -677,7 +686,7 @@ async def create_direct_payment_msg(target, context, u, amount, purpose, purpose
     else:
         await target.reply_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode="HTML")
 
-# ==================== ADD BALANCE (FIXED INLINE) ====================
+# ==================== ADD BALANCE ====================
 async def show_add_balance(target, user_id, is_edit=False):
     u = get_user(user_id)
     text = (
@@ -979,11 +988,18 @@ async def buy_reseller_cb(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def cb_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     data = query.data
+    context.user_data["state"] = None
 
     if data == "main_menu":
         await query.answer()
-        await query.message.delete()
-        await send_main_menu(query.message, query.from_user)
+        first_name = getattr(query.from_user, "first_name", None) or "SABBIR"
+        text = get_main_menu_text(first_name)
+        kb = main_menu_ikb(query.from_user.id)
+        try:
+            await query.edit_message_text(text, reply_markup=kb, parse_mode="HTML")
+        except Exception:
+            await query.message.delete()
+            await query.message.reply_text(text, reply_markup=kb, parse_mode="HTML")
     elif data == "shop_now":
         await query.answer()
         await show_shop_now(query, True)
@@ -999,7 +1015,6 @@ async def cb_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await pay_direct_callback(update, context)
     elif data == "add_bal_menu":
         await query.answer()
-        context.user_data["state"] = None
         await show_add_balance(query, query.from_user.id, True)
     elif data.startswith("dep_"):
         await dep_amount_cb(update, context)
@@ -1035,7 +1050,7 @@ async def cb_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif data.startswith("adm_"):
         await admin_callback(update, context)
 
-# ==================== TEXT ROUTER (ONLY STATES/CUSTOM INPUT) ====================
+# ==================== TEXT ROUTER ====================
 async def text_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = update.message.text
     state = context.user_data.get("state")
@@ -1072,7 +1087,6 @@ async def text_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await admin_text_input(update, context, state)
         return
 
-    # Fallback if user sends any text (e.g. old keyboard) -> show inline menu
     u = get_user(update.effective_user.id)
     if not u or not u["phone"]:
         await start_cmd(update, context)
